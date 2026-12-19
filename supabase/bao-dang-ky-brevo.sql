@@ -49,3 +49,32 @@ revoke all on function public.notify_partner_request() from public, anon, authen
 drop trigger if exists partner_request_notify on public.partner_requests;
 create trigger partner_request_notify after insert on public.partner_requests
   for each row execute function public.notify_partner_request();
+
+-- Cách dễ hơn: admin lưu 3 giá trị trên ở trang quản lý → tab "Cài đặt email" (gọi 2 hàm dưới đây).
+create or replace function public.admin_set_notify(p_api_key text, p_sender text, p_email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare r record;
+begin
+  if not public.is_app_admin() then raise exception 'Chỉ quản trị viên được đổi cài đặt'; end if;
+  for r in select * from (values ('brevo_api_key', p_api_key), ('notify_sender', p_sender), ('notify_email', p_email)) v(n, val) loop
+    if coalesce(trim(r.val), '') = '' then continue; end if;
+    if exists (select 1 from vault.secrets where name = r.n) then
+      perform vault.update_secret((select id from vault.secrets where name = r.n), trim(r.val));
+    else
+      perform vault.create_secret(trim(r.val), r.n);
+    end if;
+  end loop;
+end;
+$$;
+create or replace function public.admin_notify_status()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_app_admin() then raise exception 'Chỉ quản trị viên'; end if;
+  return jsonb_build_object(
+    'key', exists (select 1 from vault.secrets where name = 'brevo_api_key'),
+    'sender', (select decrypted_secret from vault.decrypted_secrets where name = 'notify_sender'),
+    'email', (select decrypted_secret from vault.decrypted_secrets where name = 'notify_email'));
+end;
+$$;
+revoke all on function public.admin_set_notify(text,text,text), public.admin_notify_status() from public, anon;
+grant execute on function public.admin_set_notify(text,text,text), public.admin_notify_status() to authenticated;

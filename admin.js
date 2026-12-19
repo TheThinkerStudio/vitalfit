@@ -37,6 +37,7 @@
     },
     ptreview: { label: 'Duyệt PT', table: 'partner_requests', order: 'created_at.desc', filter: '&kind=eq.pt' },
     requests: { label: 'Đăng ký liên kết', table: 'partner_requests', order: 'created_at.desc', filter: '&kind=neq.pt' },
+    notify: { label: 'Cài đặt email' },
   };
   const ORDER_STATUS = { new: 'Mới', confirmed: 'Đã xác nhận', shipping: 'Đang giao', done: 'Hoàn tất', cancelled: 'Đã hủy' };
   const REQ_KIND = { gym: 'Phòng tập', pt: 'PT', gymer: 'Gymer' };
@@ -133,6 +134,7 @@
     const s = SECTIONS[state.tab];
     try {
       if (state.tab === 'stats') { state.stats = await db.rpc('admin_stats', {}); state.missing = false; return render(); }
+      if (state.tab === 'notify') { try { state.notify = await db.rpc('admin_notify_status', {}); state.notifyErr = ''; } catch (err) { state.notify = null; state.notifyErr = err.message; } state.missing = false; return render(); }
       state.rows[state.tab] = await db.list(s.table, `select=*&order=${s.order}&limit=300${s.filter || ''}`);
       if (state.tab === 'trainers' || !state.gyms.length) state.gyms = await db.list('partner_gyms', 'select=id,name&order=name.asc');
       state.missing = false;
@@ -152,6 +154,7 @@
     let body = '';
     if (state.missing) body = '<p class="notice">Bảng dữ liệu cho mục này chưa được tạo trên Supabase. Chạy file supabase/trang-chu.sql một lần là xong.</p>';
     else if (state.tab === 'stats') body = renderStats();
+    else if (state.tab === 'notify') body = renderNotify();
     else if (state.tab === 'ptreview') body = renderPtReview();
     else if (state.tab === 'orders') body = renderOrders();
     else if (state.tab === 'requests') body = renderRequests();
@@ -332,7 +335,35 @@
     } catch (err) { toast(err.message, true); }
   });
 
+  // Cài đặt email báo đăng ký mới (Brevo). Khóa được lưu thẳng vào Supabase Vault, trang này không hiện lại khóa.
+  function renderNotify() {
+    const n = state.notify;
+    if (!n) return `<p class="notice">Chưa đọc được cài đặt${state.notifyErr ? ': ' + esc(state.notifyErr) : ''}. Có thể phần báo email chưa được cài trên Supabase.</p>`;
+    const ok = n.key && n.sender && n.email;
+    return `
+      <div class="card" style="padding:20px;max-width:640px">
+        <h3 style="margin:0 0 6px">Báo email khi có người đăng ký</h3>
+        <p class="muted small" style="margin:0 0 14px">Mỗi khi có người gửi form "Liên kết" ở trang chủ, VitalFit gửi một email báo cho bạn qua Brevo.<br>Trạng thái: <b>${ok ? 'Đang bật' : 'Chưa bật (điền đủ 3 ô bên dưới)'}</b></p>
+        <form id="notifyForm" class="form" style="grid-template-columns:1fr;padding:0">
+          <label>Khóa API của Brevo ${n.key ? '<small class="muted">(đã lưu, để trống nếu không đổi)</small>' : ''}<input name="key" type="password" autocomplete="off" placeholder="xkeysib-..." /></label>
+          <label>Email người gửi (email bạn đã xác minh trong Brevo)<input name="sender" type="email" value="${esc(n.sender || '')}" /></label>
+          <label>Email nhận thông báo<input name="email" type="email" value="${esc(n.email || '')}" /></label>
+          <button class="btn btn-primary" type="submit">Lưu cài đặt</button>
+        </form>
+      </div>`;
+  }
+
   root.addEventListener('submit', async (e) => {
+    if (e.target.id === 'notifyForm') {
+      e.preventDefault();
+      const f = e.target, btn = f.querySelector('[type=submit]');
+      btn.disabled = true;
+      try {
+        await db.rpc('admin_set_notify', { p_api_key: f.key.value.trim(), p_sender: f.sender.value.trim(), p_email: f.email.value.trim() });
+        toast('Đã lưu. Thử gửi một đăng ký ở trang chủ để kiểm tra.'); await loadTab();
+      } catch (err) { toast(err.message, true); btn.disabled = false; }
+      return;
+    }
     if (e.target.id !== 'editForm') return;
     e.preventDefault();
     const s = SECTIONS[state.tab], row = collect(e.target, s), btn = e.target.querySelector('[type=submit]');
